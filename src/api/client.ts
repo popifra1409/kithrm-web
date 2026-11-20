@@ -94,6 +94,11 @@ export function extractApiError(error: unknown, fallbacks: Dict['api']): ApiErro
     if (!err.response) {
       return { message: fallbacks.unreachable };
     }
+
+    // Une réponse sans corps exploitable : le serveur web (nginx, Apache) a coupé avant PHP,
+    // ou n'a rien ajouté. Le code HTTP reste le seul indice de l'écran — sans lui, un 413 se
+    // lirait « une erreur inattendue » et l'employé n'aurait plus qu'à recommencer à l'aveugle.
+    return { message: fallbacks.unexpected, status: err.response.status };
   }
 
   return { message: fallbacks.unexpected };

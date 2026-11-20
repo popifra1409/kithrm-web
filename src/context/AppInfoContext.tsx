@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { fetchAppInfo } from '../api/appInfo';
 import type { AppInfo } from '../api/appInfo';
 import { loadableFileUrl } from '../lib/fileUrl';
+import { applyUploadCeilings } from '../lib/uploads';
 
 interface AppInfoContextValue {
     appInfo: AppInfo | null;
@@ -19,6 +20,12 @@ export function AppInfoProvider({ children }: { children: React.ReactNode }) {
             try {
                 const data = await fetchAppInfo();
                 setAppInfo(data);
+
+                // Les plafonds de poids d'abord, avant même de tester le logo : ce sont eux
+                // que l'écran de recensement promet à l'employé, et une sonde de favicon qui
+                // traîne sur un fichier mort ne doit pas laisser l'écran promettre les chiffres
+                // livrés avec le front.
+                applyUploadCeilings(data.uploads);
 
                 // L'icône de l'onglet doit suivre le logo des « Infos de la structure » :
                 // le <link> de index.html n'est qu'un repli tant que l'API n'a pas répondu.

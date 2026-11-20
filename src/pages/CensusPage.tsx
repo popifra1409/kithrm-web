@@ -15,11 +15,16 @@ import {
   DOCUMENT_EXTENSIONS,
   MAX_TOTAL_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_FILES,
   PHOTO_EXTENSIONS,
+  carriedBesides,
   fileSizeLabel,
+  heaviestLabel,
+  loadRefusal,
   totalBytes,
   uploadHint,
   uploadRefusal,
+  uploadsBlocked,
 } from '../lib/uploads';
 import { chainOfService, computeCascade, serviceOfSector, withDeclaredPersonnelType } from '../lib/organization';
 import {
@@ -94,35 +99,55 @@ function attachedFiles(draft: CensusDraft): File[] {
   if (isAttached(draft.contract.contract_document)) files.push(draft.contract.contract_document as File);
   if (isAttached(draft.contract.service_start_document)) files.push(draft.contract.service_start_document as File);
 
-  for (const d of draft.dependents) {
-    if (d.removed) continue;
-    for (const f of Object.values(d.documents)) if (isAttached(f)) files.push(f as File);
-  }
-  for (const di of draft.diplomas) {
-    if (!di.removed && isAttached(di.document)) files.push(di.document as File);
-  }
+  for (const d of draft.dependents) files.push(...dependentFiles(d));
+  for (const di of draft.diplomas) files.push(...diplomaFiles(di));
 
   return files;
 }
 
 /**
- * Ce que l'envoi ne peut pas transporter : une pièce au-dessus de la limite, ou l'ensemble
- * au-dessus du corps que le serveur lit dans une requête. La vérification se refait à
- * l'envoi parce qu'un brouillon relevé après une fermeture d'onglet peut porter un fichier
- * choisi à l'époque où l'écran en promettait un plus gros — le contrôle au choix, alors,
- * n'avait rien à refuser.
+ * Les pièces d'une ligne d'ayant droit. Le modal qui l'édite les porte dans son propre état
+ * avant l'enregistrement : c'est de là qu'il faut compter, et non du brouillon, sous peine de
+ * cumuler l'ancienne pièce et sa remplacante.
  */
-function unsendableFiles(files: File[]): boolean {
-  return files.some((f) => f.size > MAX_UPLOAD_BYTES) || totalBytes(files) > MAX_TOTAL_UPLOAD_BYTES;
+function dependentFiles(d: CensusDraftDependent): File[] {
+  if (d.removed) return [];
+
+  return Object.values(d.documents).filter((f) => isAttached(f)) as File[];
 }
 
-/** Les deux pièces les plus lourdes, nommées : ce sont elles que l'employé doit reprendre. */
-function heaviestLabel(files: File[], tr: Dict): string {
-  return [...files]
-    .sort((a, b) => b.size - a.size)
-    .slice(0, 2)
-    .map((f) => `${f.name} (${fileSizeLabel(f.size, tr.uploads.units)})`)
-    .join(', ');
+function diplomaFiles(di: CensusDraftDiploma): File[] {
+  return !di.removed && isAttached(di.document) ? [di.document as File] : [];
+}
+
+/**
+ * Ce que l'envoi ne peut pas transporter, dit en une phrase : une pièce au-dessus de la limite,
+ * l'ensemble au-dessus du corps que le serveur lit dans une requête, ou plus de pièces qu'il
+ * n'en accepte. La vérification se refait à l'envoi parce qu'un brouillon relevé après une
+ * fermeture d'onglet peut porter un fichier choisi à l'époque où l'écran en promettait un plus
+ * gros — le contrôle au choix, alors, n'avait rien à refuser.
+ */
+function unloadableReason(files: File[], tr: Dict): string | null {
+  const blocked = uploadsBlocked(tr.uploads);
+
+  if (blocked) {
+    return blocked;
+  }
+
+  if (files.some((f) => f.size > MAX_UPLOAD_BYTES) || totalBytes(files) > MAX_TOTAL_UPLOAD_BYTES) {
+    return tr.census.file.tooHeavy(
+      heaviestLabel(files, tr.uploads.units),
+      fileSizeLabel(totalBytes(files), tr.uploads.units),
+      fileSizeLabel(MAX_TOTAL_UPLOAD_BYTES, tr.uploads.units),
+      fileSizeLabel(MAX_UPLOAD_BYTES, tr.uploads.units),
+    );
+  }
+
+  if (files.length > MAX_UPLOAD_FILES) {
+    return tr.uploads.refusedCount(String(files.length), String(MAX_UPLOAD_FILES));
+  }
+
+  return null;
 }
 
 /** L'ayant droit tel que l'employé le lit sur sa ligne, pour nommer la pièce manquante. */
@@ -680,19 +705,13 @@ export default function CensusPage() {
     }
 
     const files = attachedFiles(draft);
-    if (unsendableFiles(files)) {
+    const cannotSend = unloadableReason(files, tr);
+    if (cannotSend) {
       // Le récapitulatif l'annonce déjà, avant ce clic. Laisser partir quand même, c'est
       // le serveur qui répond à côté : « formulaire arrivé vide » quand le corps dépasse
       // `post_max_size`, « pièces manquantes » en accusant `max_file_uploads` quand PHP a
       // jeté une pièce trop grosse. Deux phrases où l'employé n'a rien à reprendre.
-      alert(
-        tr.census.file.tooHeavy(
-          heaviestLabel(files, tr),
-          fileSizeLabel(totalBytes(files), tr.uploads.units),
-          fileSizeLabel(MAX_TOTAL_UPLOAD_BYTES, tr.uploads.units),
-          fileSizeLabel(MAX_UPLOAD_BYTES, tr.uploads.units),
-        ),
-      );
+      alert(cannotSend);
       return;
     }
 
@@ -726,6 +745,18 @@ export default function CensusPage() {
         setStage(serverErrorStage(keys[0]));
         setTouched(Object.fromEntries(serverErrorFields(refused).map((key) => [key, true])));
         window.scrollTo({ top: 0 });
+      } else if (apiError.status === 413 && files.length) {
+        // Le serveur web (nginx `client_max_body_size`, `LimitRequestBody` d'Apache) a coupé
+        // avant PHP : il ne renvoie qu'une page d'erreur, sans phrase à traduire. Sans cette
+        // branche l'employé lit « une erreur est survenue » pour une question de poids, et il
+        // n'a alors rien à alléger puisque l'écran, lui, avait accepté ces fichiers.
+        alert(
+          tr.census.file.bodyRefused(
+            String(files.length),
+            fileSizeLabel(totalBytes(files), tr.uploads.units),
+            fileSizeLabel(MAX_TOTAL_UPLOAD_BYTES, tr.uploads.units),
+          ),
+        );
       } else if (isNetworkError(error)) {
         // Toujours aucune réponse, avec un poids que l'écran avait pourtant accepté : le
         // lien a lâché en plein transfert, ou le `php.ini` du serveur est plus bas que la
@@ -827,7 +858,7 @@ export default function CensusPage() {
     const activeDependents = draft.dependents.filter((d) => !d.removed);
     const activeDiplomas = draft.diplomas.filter((d) => !d.removed);
     const files = attachedFiles(draft);
-    const weight = totalBytes(files);
+    const cannotSend = unloadableReason(files, tr);
 
     return (
       <div className="max-w-2xl mx-auto p-4 sm:p-8">
@@ -858,14 +889,11 @@ export default function CensusPage() {
           </div>
         )}
 
-        {unsendableFiles(files) && (
+        {/* Le poids cumulé se dit ici, avant le clic : c'est la seule cause de refus que
+            l'employé peut encore corriger tout seul, et la seule que le serveur tait. */}
+        {cannotSend && (
           <p className="bg-red-50 border border-red-200 rounded-xl p-4 mb-4 text-xs text-red-700 leading-relaxed">
-            {tr.census.file.tooHeavy(
-              heaviestLabel(files, tr),
-              fileSizeLabel(weight, tr.uploads.units),
-              fileSizeLabel(MAX_TOTAL_UPLOAD_BYTES, tr.uploads.units),
-              fileSizeLabel(MAX_UPLOAD_BYTES, tr.uploads.units),
-            )}
+            {cannotSend}
           </p>
         )}
 
@@ -1011,6 +1039,26 @@ export default function CensusPage() {
   const prevStage = stageIndex > 0 ? formStages[stageIndex - 1].key : null;
   const nextStage = stageIndex < formStages.length - 1 ? formStages[stageIndex + 1] : null;
 
+  // Les pièces qui partiraient telles quelles, données à chaque champ de fichier pour qu'il
+  // refuse un choix dès la sélection : remplir quatre étapes de plus pour mourir au récapitulatif
+  // n'est pas ce qu'on attend d'un écran qui connaît déjà le poids maximum.
+  const carried = attachedFiles(draft);
+
+  // La ligne en cours d'édition vit dans l'état propre de son modal avant l'enregistrement :
+  // son cumul part donc du dossier entier, moins ses pièces à elle, que le modal réajoute.
+  const editingDependent =
+    editingDependentIndex === null
+      ? null
+      : editingDependentIndex === 'new'
+        ? EMPTY_DEPENDENT
+        : draft.dependents[editingDependentIndex];
+  const editingDiploma =
+    editingDiplomaIndex === null
+      ? null
+      : editingDiplomaIndex === 'new'
+        ? EMPTY_DIPLOMA
+        : draft.diplomas[editingDiplomaIndex];
+
   return (
     <div className="max-w-2xl mx-auto p-4 sm:p-8">
       <h1 className="text-lg font-bold text-accent">{current.campaign.name}</h1>
@@ -1112,7 +1160,7 @@ export default function CensusPage() {
           file={draft.photo}
           onChange={(f) => setDraft((d) => (d ? { ...d, photo: f } : d))}
           hint={uploadHint(PHOTO_EXTENSIONS, MAX_UPLOAD_BYTES, tr.uploads)}
-          maxBytes={MAX_UPLOAD_BYTES}
+          attached={carried}
         />
         {!draft.photo && current.current_data?.personal.photo_url && (
           <div className="mt-3 flex items-center gap-2">
@@ -1292,6 +1340,7 @@ export default function CensusPage() {
             file={draft.contract.contract_document}
             onChange={(f) => patchContract({ contract_document: f })}
             flagged={flaggedFields.has('contract_document')}
+            attached={carried}
           />
           {!draft.contract.contract_document && current.current_data?.contract.contract_document_url && (
             <DocumentLink label={tr.census.modals.contractDocLink} url={current.current_data.contract.contract_document_url} />
@@ -1302,6 +1351,7 @@ export default function CensusPage() {
             file={draft.contract.service_start_document}
             onChange={(f) => patchContract({ service_start_document: f })}
             flagged={flaggedFields.has('service_start_document')}
+            attached={carried}
           />
           {!draft.contract.service_start_document && current.current_data?.contract.service_start_document_url && (
             <DocumentLink label={tr.census.modals.serviceStartDocLink} url={current.current_data.contract.service_start_document_url} />
@@ -1643,18 +1693,20 @@ export default function CensusPage() {
       </div>
       <p className="text-xs text-gray-400 text-center mt-3">{tr.census.labels.draftNoteForm}</p>
 
-      {editingDependentIndex !== null && (
+      {editingDependent && (
         <DependentModal
-          initial={editingDependentIndex === 'new' ? EMPTY_DEPENDENT : draft.dependents[editingDependentIndex]}
+          initial={editingDependent}
+          others={carriedBesides(carried, ...dependentFiles(editingDependent))}
           familyActAvailable={hasFamilyAct(draft.dependents.filter((d) => !d.removed))}
           onCancel={() => setEditingDependentIndex(null)}
           onSave={saveDependent}
         />
       )}
 
-      {editingDiplomaIndex !== null && (
+      {editingDiploma && (
         <DiplomaModal
-          initial={editingDiplomaIndex === 'new' ? EMPTY_DIPLOMA : draft.diplomas[editingDiplomaIndex]}
+          initial={editingDiploma}
+          others={carriedBesides(carried, ...diplomaFiles(editingDiploma))}
           onCancel={() => setEditingDiplomaIndex(null)}
           onSave={saveDiploma}
         />
@@ -1881,17 +1933,23 @@ function Modal({ title, children }: { title: string; children: React.ReactNode }
 
 function DependentModal({
   initial,
+  others,
   familyActAvailable,
   onCancel,
   onSave,
 }: {
   initial: CensusDraftDependent;
+  /** Les pièces du dossier qui voyagent avec cette ligne, les siennes en moins. */
+  others: File[];
   familyActAvailable: boolean;
   onCancel: () => void;
   onSave: (item: CensusDraftDependent) => void;
 }) {
   const { tr } = useLang();
   const [item, setItem] = useState<CensusDraftDependent>(initial);
+  // Le cumul se fait depuis l'état du modal : les pièces choisies ici voyageront, celles de
+  // la ligne avant son ouverture ont été retirées de `others` et ne repartiront pas.
+  const carried = [...others, ...dependentFiles(item)];
   // Un champ de ligne ne se reprend qu'après y être passé (ou après une tentative
   // d'enregistrement) : une ligne vide n'est pas encore une faute.
   const [seen, setSeen] = useState<Record<string, boolean>>({});
@@ -1966,13 +2024,14 @@ function DependentModal({
           file={item.documents.photo ?? null}
           onChange={(f) => setItem((p) => ({ ...p, documents: { ...p.documents, photo: f } }))}
           hint={uploadHint(PHOTO_EXTENSIONS, MAX_UPLOAD_BYTES, tr.uploads)}
-          maxBytes={MAX_UPLOAD_BYTES}
+          attached={carried}
         />
 
         <FileField
           label={`${actTitle} ${actSuffix}`}
           file={item.documents.birth_certificate ?? null}
           onChange={(f) => setItem((p) => ({ ...p, documents: { ...p.documents, birth_certificate: f } }))}
+          attached={carried}
         />
         {isParent && (
           <p className="text-xs text-gray-500 -mt-1">
@@ -1984,6 +2043,7 @@ function DependentModal({
             label={`${tr.census.modals.marriageCertificate} ${item.existing_id ? tr.census.modals.suffixIfChanged : tr.census.modals.suffixRequired}`}
             file={item.documents.marriage_certificate ?? null}
             onChange={(f) => setItem((p) => ({ ...p, documents: { ...p.documents, marriage_certificate: f } }))}
+            attached={carried}
           />
         )}
 
@@ -1998,15 +2058,19 @@ function DependentModal({
 
 function DiplomaModal({
   initial,
+  others,
   onCancel,
   onSave,
 }: {
   initial: CensusDraftDiploma;
+  /** Les pièces du dossier qui voyagent avec ce diplôme, la sienne en moins. */
+  others: File[];
   onCancel: () => void;
   onSave: (item: CensusDraftDiploma) => void;
 }) {
   const { tr } = useLang();
   const [item, setItem] = useState<CensusDraftDiploma>(initial);
+  const carried = [...others, ...diplomaFiles(item)];
   const [seen, setSeen] = useState<Record<string, boolean>>({});
   const err = (key: string, value: string) =>
     seen[key] ? specProblem(DIPLOMA_SPECS, key, value, tr.census.check) : null;
@@ -2055,6 +2119,7 @@ function DiplomaModal({
           label={`${tr.census.fields.documentField} ${item.existing_id ? tr.census.modals.suffixIfChanged : tr.census.modals.suffixRequired}`}
           file={item.document ?? null}
           onChange={(f) => setItem((p) => ({ ...p, document: f }))}
+          attached={carried}
         />
 
         <div className="flex gap-3 pt-2">
@@ -2083,11 +2148,17 @@ function FileField({
   file,
   onChange,
   flagged = false,
+  attached,
 }: {
   label: string;
   file: File | null;
   onChange: (f: File | null) => void;
   flagged?: boolean;
+  /**
+   * Les pièces qui partiraient à côté de celle-ci. Obligatoire : un champ de fichier du
+   * recensement qui l'omettrait ne refuserait plus son cumul qu'au récapitulatif.
+   */
+  attached: File[];
 }) {
   const { tr } = useLang();
   return (
@@ -2109,8 +2180,13 @@ function FileField({
           }
 
           // Refusé ici plutôt qu'à l'envoi : l'employé ne doit pas remplir les cinq
-          // étapes pour apprendre au dernier moment que sa pièce ne passerait pas.
-          const refusal = picked && uploadRefusal(picked, DOCUMENT_EXTENSIONS, MAX_UPLOAD_BYTES, tr.uploads);
+          // étapes pour apprendre au dernier moment que sa pièce ne passerait pas. Ne juger
+          // que sa taille à elle ne suffirait pas — trois pièces conformes font parfois un
+          // corps que le serveur ne lit pas du tout.
+          const refusal =
+            picked &&
+            (uploadRefusal(picked, DOCUMENT_EXTENSIONS, MAX_UPLOAD_BYTES, tr.uploads) ??
+              loadRefusal(picked, carriedBesides(attached, file), tr.uploads));
 
           if (refusal) {
             alert(refusal);

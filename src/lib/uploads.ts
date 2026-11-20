@@ -11,20 +11,53 @@
  * Être plus sévère qu'une règle de validation est ici le seul moyen de ne pas l'être plus
  * que la machine.
  *
- * Ces deux valeurs suivent le `php.ini` du serveur : à vérifier (`php -i`) quand la
- * configuration change, sinon l'écran bornerait plus que la machine ou, pire, moins.
+ * Les chiffres ci-dessous sont ceux livrés avec l'écran ; `applyUploadCeilings()` les remplace
+ * par ceux que `/app-info` lit dans le `php.ini` du serveur qui répond. Un écran resté hors
+ * ligne, ou branché sur une API d'avant ce champ, garde donc les siens.
  */
+import type { UploadCeilings } from '../api/appInfo';
 import type { Dict } from '../i18n/fr';
 
-/** Une pièce, à la mesure de `upload_max_filesize`. */
-export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+/** Ce que la machine livrée avec l'écran accepte : une pièce à la mesure d'`upload_max_filesize`. */
+const SHIPPED_PER_FILE_BYTES = 2 * 1024 * 1024;
 
 /**
  * Toutes les pièces d'un même envoi, sous `post_max_size` (8M). C'est le corps complet de
  * la requête que PHP lit ou refuse de lire : l'enveloppe multipart — noms de champs,
  * en-têtes, tout le texte déjà saisi — occupe le reste, d'où 7 Mio plutôt que 8.
  */
-export const MAX_TOTAL_UPLOAD_BYTES = 7 * 1024 * 1024;
+const SHIPPED_TOTAL_BYTES = 7 * 1024 * 1024;
+
+/** `max_file_uploads` : au-delà, PHP ne dit rien, il ne reçoit pas la pièce de trop. */
+const SHIPPED_MAX_FILES = 20;
+
+/**
+ * Plafonds en vigueur, tels que les lit l'écran.
+ *
+ * Volontairement bornés au plus sévère des deux, serveur compris : `client_max_body_size` de
+ * nginx ou `LimitRequestBody` d'Apache coupent la requête *avant* PHP, qui n'en sait rien. Un
+ * `upload_max_filesize` de 16 Mio publié par l'API ne vaut donc pas une promesse de 16 Mio —
+ * seule une baisse de ces constantes à la livraison engage l'écran plus loin.
+ */
+export let MAX_UPLOAD_BYTES = SHIPPED_PER_FILE_BYTES;
+export let MAX_TOTAL_UPLOAD_BYTES = SHIPPED_TOTAL_BYTES;
+export let MAX_UPLOAD_FILES = SHIPPED_MAX_FILES;
+
+/**
+ * Les chiffres du serveur, appliqués aux promesses de l'écran. `null` (PHP illimité, API
+ * muette, ancienne version) laisse la valeur livrée reprendre la main.
+ */
+export function applyUploadCeilings(uploads?: UploadCeilings | null): void {
+    if (!uploads) return;
+
+    MAX_UPLOAD_BYTES = declared(uploads.per_file_bytes, SHIPPED_PER_FILE_BYTES);
+    MAX_TOTAL_UPLOAD_BYTES = declared(uploads.total_bytes, SHIPPED_TOTAL_BYTES);
+    MAX_UPLOAD_FILES = declared(uploads.max_files, SHIPPED_MAX_FILES);
+}
+
+function declared(value: number | null | undefined, shipped: number): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(value, shipped) : shipped;
+}
 
 export const DOCUMENT_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png'];
 
@@ -49,6 +82,15 @@ export function totalBytes(files: File[]): number {
   return files.reduce((sum, f) => sum + f.size, 0);
 }
 
+/** Les deux pièces les plus lourdes, nommées : ce sont elles que l'employé doit reprendre. */
+export function heaviestLabel(files: File[], units: UploadCopy['units']): string {
+  return [...files]
+    .sort((a, b) => b.size - a.size)
+    .slice(0, 2)
+    .map((f) => `${f.name} (${fileSizeLabel(f.size, units)})`)
+    .join(', ');
+}
+
 /** « pdf, jpg, jpeg, png » se lit « PDF, JPG ou PNG » : JPEG n'est pas un format à part. */
 export function formatsLabel(extensions: string[], t: UploadCopy): string {
   const unique = [...new Set(extensions.map((ext) => (ext === 'jpeg' ? 'jpg' : ext)))].map((ext) => ext.toUpperCase());
@@ -57,7 +99,18 @@ export function formatsLabel(extensions: string[], t: UploadCopy): string {
 }
 
 export function uploadHint(extensions: string[], maxBytes: number, t: UploadCopy): string {
+  if (maxBytes <= 0) return t.blockedHint;
+
   return t.hint(formatsLabel(extensions, t), fileSizeLabel(maxBytes, t.units));
+}
+
+/**
+ * Le serveur a publié un plafond à zéro : il ne lit aucune pièce, quoi que pèse la sienne. La
+ * phrase se dit à la sélection comme à l'envoi, parce que le remplissage du formulaire n'a plus
+ * aucun but et qu'un « limite : 0 o » laisserait l'employé chercher dans son dossier.
+ */
+export function uploadsBlocked(t: UploadCopy): string | null {
+  return MAX_UPLOAD_BYTES <= 0 || MAX_TOTAL_UPLOAD_BYTES <= 0 || MAX_UPLOAD_FILES <= 0 ? t.blocked() : null;
 }
 
 function extensionOf(name: string): string {
@@ -71,6 +124,12 @@ function extensionOf(name: string): string {
  * serveur refuserait de toute façon, et l'employé n'aurait rien gagné.
  */
 export function uploadRefusal(file: File, extensions: string[], maxBytes: number, t: UploadCopy): string | null {
+  const blocked = uploadsBlocked(t);
+
+  if (blocked) {
+    return blocked;
+  }
+
   const formats = formatsLabel(extensions, t);
   const ext = extensionOf(file.name);
 
@@ -83,4 +142,123 @@ export function uploadRefusal(file: File, extensions: string[], maxBytes: number
   }
 
   return null;
+}
+
+/**
+ * Les pièces qui voyageraient *à côté* de celle que ce champ reçoit : les fichiers qu'il
+ * remplace sont retirés du cumul, puisqu'ils ne partiront pas.
+ */
+export function carriedBesides(carried: File[], ...replaced: Array<File | null | undefined>): File[] {
+  const gone = new Set(replaced.filter((f): f is File => !!f));
+  return carried.filter((f) => !gone.has(f));
+}
+
+/**
+ * Ce que l'envoi ne transporterait pas *avec* cette pièce-là : le poids cumulé du corps, ou le
+ * nombre de pièces que PHP lit.
+ *
+ * Le contrôle au choix de chaque fichier ne portait que sur sa propre taille, si bien que
+ * trois scans parfaitement conformes de 2,5 Mio se cumulaient en silence pour mourir au
+ * récapitulatif — voire en route, sans réponse. `carried` s'appelle donc avec `carriedBesides()` :
+ * les pièces qui partiront vraiment, ni celle-ci ni celle qu'elle remplace.
+ */
+export function loadRefusal(incoming: File, carried: File[], t: UploadCopy): string | null {
+  const blocked = uploadsBlocked(t);
+
+  if (blocked) {
+    return blocked;
+  }
+
+  const projected = totalBytes(carried) + incoming.size;
+
+  if (projected > MAX_TOTAL_UPLOAD_BYTES) {
+    return t.refusedTotal(
+      incoming.name,
+      fileSizeLabel(projected, t.units),
+      fileSizeLabel(MAX_TOTAL_UPLOAD_BYTES, t.units),
+      heaviestLabel([...carried, incoming], t.units),
+    );
+  }
+
+  if (carried.length + 1 > MAX_UPLOAD_FILES) {
+    return t.refusedCount(String(carried.length + 1), String(MAX_UPLOAD_FILES));
+  }
+
+  return null;
+}
+
+/**
+ * En dessous de ce nombre de pixels sur le plus petit côté, un visage ne se reconnaît plus à
+ * l'écran. Le dire n'arrête pas l'envoi : une pièce illisible bloque le recensement, une pièce
+ * petite ne fait que fragiliser la vérification — l'employé peut donc passer outre en connaissance
+ * de cause, et la reprendre s'il le souhaite.
+ */
+export const MIN_PHOTO_EDGE_PX = 120;
+
+export type PhotoPixels = { width: number; height: number };
+
+/**
+ * Ce que dit une photo qui ne s'ouvre pas. `null` = les octets du fichier ont été lus et n'ont
+ * produit aucune image.
+ *
+ * Le contrôle porte sur les octets et non sur l'extension, parce que l'extension ne prouve rien :
+ * un PDF ou une capture d'écran renommés `.jpg` passent `uploadRefusal()` et meurent au serveur,
+ * qui répond « la photo doit être une image » à quelqu'un qui vient d'en fournir une.
+ */
+export function photoRefusal(px: PhotoPixels | null, name: string, t: UploadCopy): string | null {
+  if (px === null || px.width < 1 || px.height < 1) {
+    return t.refusedBroken(name);
+  }
+
+  return null;
+}
+
+/** L'avertissement de taille, ou null si la photo se voit. */
+export function photoWarning(px: PhotoPixels | null, t: UploadCopy): string | null {
+  if (px === null) return null;
+
+  const edge = Math.min(px.width, px.height);
+
+  return edge < MIN_PHOTO_EDGE_PX ? t.smallPhoto(String(px.width), String(px.height)) : null;
+}
+
+/**
+ * Les qualités tentées, de la plus fidèle à la plus légère, pour une photo sortie de la caméra.
+ * `canvas.toBlob()` ne refuse jamais une qualité — il produit simplement un fichier plus petit —
+ * donc la première qui tient est aussi la meilleure qu'on puisse obtenir.
+ */
+export const CAPTURE_QUALITIES = [0.9, 0.8, 0.7, 0.6, 0.5];
+
+/**
+ * La photo prise par la caméra, réencodée jusqu'à tenir dans la place qu'il reste. null quand
+ * même la qualité la plus basse dépasse : là, ce n'est plus à l'écran d'arranger l'image.
+ *
+ * Le cadrage est laissé à l'appelant (un `<canvas>`), cette fonction ne manipule aucun élément —
+ * c'est ce qui la rend vérifiable hors navigateur.
+ */
+export async function lightestFittingCapture(
+  encode: (quality: number) => Promise<Blob | null>,
+  maxBytes: number,
+): Promise<{ blob: Blob; quality: number } | null> {
+  for (const quality of CAPTURE_QUALITIES) {
+    const blob = await encode(quality);
+
+    // Un blob vide n'est pas une photo qui tient juste mal : le codage a échoué. Continuer
+    // coûte quatre tentatives de plus et donne une image plutôt qu'un refus.
+    if (blob && blob.size > 0 && blob.size <= maxBytes) {
+      return { blob, quality };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * La place que le serveur laisse à la pièce qui sort de la caméra : le plafond d'une seule pièce,
+ * moins le poids des pièces qui partiront avec elle. Viser seulement `MAX_UPLOAD_BYTES` produirait
+ * une photo parfaitement conforme dont l'envoi entier, lui, ne passerait pas — et le refus
+ * tomberait juste après, sur une photo que l'employé croyait bonne.
+ */
+export function captureRoom(carried: File[]): number {
+  return Math.max(0, Math.min(MAX_UPLOAD_BYTES, MAX_TOTAL_UPLOAD_BYTES - totalBytes(carried)));
 }

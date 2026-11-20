@@ -144,6 +144,32 @@ export const fr = {
         refusedSize: (name: string, size: string, max: string) =>
             `« ${name} » pèse ${size} : la limite est ${max}. ` +
             'Reprends le scan en qualité réduite, en noir et blanc, ou envoie une page à la fois.',
+        // Le cumul, pas la pièce : trois scans conformes peuvent faire un corps que le serveur
+        // ne lit pas du tout. Sans ce chiffre, l'employé croit qu'on lui refuse un fichier valide.
+        refusedTotal: (name: string, projected: string, max: string, heaviest: string) =>
+            `« ${name} » porterait l’envoi à ${projected}, alors qu’un envoi tient dans ${max}. ` +
+            `Le serveur ne lirait pas ce corps-là et ne répondrait rien. Allège d’abord ${heaviest} : ` +
+            'reprends le scan en qualité réduite, en noir et blanc, ou garde une pièce pour l’envoi suivant.',
+        refusedCount: (count: string, max: string) =>
+            `Cette pièce serait la ${count}e de l’envoi, et le serveur en lit ${max} au plus. ` +
+            'Celle de trop serait perdue sans qu’on te le dise : garde-la pour un envoi suivant.',
+        // Le serveur publie des plafonds à zéro (`file_uploads = Off`) : il ne reçoit rien du
+        // tout. Ni le poids de la pièce ni le dossier n'y changent, mais un « limite : 0 o » ne
+        // l'aiderait pas davantage — et le laisser remplir cinq étapes pour rien non plus.
+        blocked: () =>
+            'Le serveur de la RH refuse toute pièce jointe en ce moment : ce n’est ni une question de poids ni un problème de ton dossier, la machine est réglée pour ne rien recevoir. ' +
+            'Rien n’est envoyé et ton brouillon est gardé — préviens le Service RH, lui seul peut rétablir l’envoi.',
+        blockedHint: 'Le serveur refuse toute pièce jointe pour l’instant — préviens le Service RH',
+        // L'extension ne prouve rien : un PDF renommé .jpg passe les contrôles de format et de
+        // poids, et le serveur répond « la photo doit être une image » à quelqu'un qui vient d'en
+        // fournir une. Le fichier est donc ouvert avant l'envoi, et ce texte-là dit quoi faire.
+        refusedBroken: (name: string) =>
+            `« ${name} » ne s’ouvre pas : ce fichier n’est pas une image que l’écran sait lire, même si son nom finit par .jpg. ` +
+            'Reprends la photo avec l’appareil photo de cet appareil, ou choisis une autre image.',
+        // Non bloquant : la pièce passera, elle se lit juste mal.
+        smallPhoto: (width: string, height: string) =>
+            `Cette photo ne mesure que ${width}×${height} pixels : elle sera envoyée, mais les RH ne reconnaîtront peut-être pas le visage. ` +
+            'Si tu peux, reprends-la de plus près ou avec plus de lumière.',
     },
     date: {
         placeholder: 'JJ-MM-AAAA',
@@ -157,7 +183,18 @@ export const fr = {
         chooseFile: '📁 Choisir un fichier',
         useCamera: '📷 Utiliser la caméra',
         remove: 'Retirer',
-        cameraDenied: 'Impossible d’accéder à la caméra. Vérifiez les autorisations de votre navigateur.',
+        // Tutoiement : cette brique n'apparaît que sur les écrans où l'employé est tenu au « tu »
+        // (recensement, ajout d'un ayant droit). Un « vous » isolé s'y lit comme un message système.
+        cameraDenied: 'Impossible d’accéder à la caméra. Vérifie les autorisations de ton navigateur.',
+        // Le <video> est monté mais n'a pas encore reçu d'image : sans ce message, le bouton
+        // ne faisait rien et l'employé croyait la photo prise.
+        cameraNotReady: 'La caméra ne renvoie encore aucune image. Attends une seconde, puis recommence.',
+        // La compression automatique a atteint son dernier étage sans trouver de place : c'est
+        // le corps de l'envoi qui est plein, pas la caméra.
+        captureTooHeavy: (max: string) =>
+            `Même réduite au maximum, la photo dépasse ${max}, la place qu’il lui reste dans cet envoi. ` +
+            'Reprends-la avec l’application Photo de l’appareil, puis choisis ce fichier ici.',
+        compressedPhoto: (size: string) => `🗜️ Photo réduite pour tenir dans l’envoi : ${size}.`,
     },
     org: {
         outOfHierarchy: (name: string) => `${name} (hors hiérarchie)`,
@@ -392,6 +429,12 @@ export const fr = {
                 `${names} : ${total} à envoyer ensemble. Un envoi est limité à ${max}, une pièce à ${pieceMax}. ` +
                 'Le serveur ne lirait pas ça du tout — et ne répondrait pas. Reprends les plus lourdes : ' +
                 'rien n’est envoyé pour l’instant, ton brouillon est gardé.',
+            // Le serveur web (nginx, Apache) a coupé la requête avant PHP : il ne renvoie
+            // qu'une page d'erreur sans message à traduire. C'est à l'écran de parler.
+            bodyRefused: (pieces: string, total: string, max: string) =>
+                `Le serveur a refusé l’envoi de ${pieces} pièces pesant ${total}, alors qu’il annonce ${max}. ` +
+                'Rien n’est enregistré et ton brouillon est gardé : allège les plus lourdes et renvoie. ' +
+                'Si ça bloque encore, préviens le Service RH — la limite du serveur est peut-être plus basse que ce qu’il annonce.',
         },
         // Le miroir navigateur des règles du serveur (src/lib/fieldRules.ts) : ces phrases
         // sont dites champ par champ, pendant la saisie, au lieu d'arriver d'un bloc à la

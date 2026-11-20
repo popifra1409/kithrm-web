@@ -146,6 +146,32 @@ export const en: Dict = {
         refusedSize: (name: string, size: string, max: string) =>
             `“${name}” is ${size}; the limit is ${max}. ` +
             'Rescan it at lower quality or in black and white, or send one page at a time.',
+        // The total, not the file: three valid scans can still add up to a body the server
+        // never reads. Without this number the employee thinks a valid file was refused.
+        refusedTotal: (name: string, projected: string, max: string, heaviest: string) =>
+            `“${name}” would bring the send to ${projected}, while one send fits in ${max}. ` +
+            `The server would not read that body and would answer nothing. Lighten ${heaviest} first: ` +
+            'rescan at lower quality or in black and white, or keep one document for the next send.',
+        refusedCount: (count: string, max: string) =>
+            `This document would be number ${count} of the send, and the server reads ${max} at most. ` +
+            'The extra one would be lost without anyone saying so: keep it for a later send.',
+        // The server publishes zero ceilings (`file_uploads = Off`): it takes nothing at all.
+        // Neither the weight nor the file explains that, and “limit: 0 B” would tell the
+        // employee even less — so the screen says what is actually going on.
+        blocked: () =>
+            'The HR server is refusing every attachment right now: this is not a weight limit and nothing is wrong with your file — the machine is set to receive nothing. ' +
+            'Nothing is sent and your draft is kept — please tell HR, only they can restore uploads.',
+        blockedHint: 'The server is refusing every attachment right now — please tell HR',
+        // The extension proves nothing: a PDF renamed .jpg passes the format and weight checks,
+        // and the server then answers “the photo must be an image” to someone who just supplied
+        // one. The file is therefore opened before the send, and this says what to do about it.
+        refusedBroken: (name: string) =>
+            `“${name}” cannot be opened: this file is not an image the screen can read, even if its name ends in .jpg. ` +
+            'Take the photo again with this device’s camera, or choose another image.',
+        // Not blocking: the document will go through, it is just hard to read.
+        smallPhoto: (width: string, height: string) =>
+            `This photo is only ${width}×${height} pixels: it will be sent, but HR may not recognise the face. ` +
+            'If you can, take it closer or with more light.',
     },
     // Les écrans gardent l'ordre jour-mois-année côté anglais : c'est celui du masque de
     // saisie et celui des formulaires papier de l'hôpital. Seuls les mots se traduisent.
@@ -162,6 +188,15 @@ export const en: Dict = {
         useCamera: '📷 Use the camera',
         remove: 'Remove',
         cameraDenied: 'The camera cannot be reached. Check your browser permissions.',
+        // The <video> is mounted but has not received a frame yet: without this, the button did
+        // nothing and the employee believed the photo had been taken.
+        cameraNotReady: 'The camera has no picture to capture yet. Wait a second, then try again.',
+        // The automatic compression reached its last rung without finding room: it is the whole
+        // send that is full, not the camera.
+        captureTooHeavy: (max: string) =>
+            `Even reduced to the minimum, the photo is over ${max}, the room it has left in this send. ` +
+            'Take it again with the device’s own Photo app, then choose that file here.',
+        compressedPhoto: (size: string) => `🗜️ Photo reduced to fit the send: ${size}.`,
     },
     org: {
         outOfHierarchy: (name: string) => `${name} (outside the hierarchy)`,
@@ -396,6 +431,12 @@ export const en: Dict = {
                 `${names}: ${total} to send together. One send is limited to ${max}, one file to ${pieceMax}. ` +
                 'The server would not read that at all — and would not answer. Redo the heaviest ones: ' +
                 'nothing is sent for now, your draft is kept.',
+            // The web server (nginx, Apache) cut the request before PHP: it returns only an
+            // error page with nothing to translate. The screen has to speak here.
+            bodyRefused: (pieces: string, total: string, max: string) =>
+                `The server refused a send of ${pieces} documents weighing ${total}, while it advertises ${max}. ` +
+                'Nothing was saved and your draft is kept: lighten the heaviest ones and send again. ' +
+                'If it still fails, tell HR — the server limit may be lower than the one it advertises.',
         },
         // Browser-side mirror of the server rules (src/lib/fieldRules.ts): these lines are
         // spoken field by field while the employee types, instead of arriving as one block
