@@ -11,9 +11,10 @@
  * Être plus sévère qu'une règle de validation est ici le seul moyen de ne pas l'être plus
  * que la machine.
  *
- * Les chiffres ci-dessous sont ceux livrés avec l'écran ; `applyUploadCeilings()` les remplace
- * par ceux que `/app-info` lit dans le `php.ini` du serveur qui répond. Un écran resté hors
- * ligne, ou branché sur une API d'avant ce champ, garde donc les siens.
+ * Les chiffres ci-dessous sont ceux livrés avec l'écran ; `applyUploadCeilings()` les remplace par
+ * ceux que `/app-info` publie, dès que le serveur les signe. Un écran resté hors ligne, ou branché
+ * sur une API d'avant ce champ, garde donc les siens — et une API qui ne signe que son `php.ini` ne
+ * peut que les baisser.
  */
 import type { UploadCeilings } from '../api/appInfo';
 import type { Dict } from '../i18n/fr';
@@ -22,9 +23,12 @@ import type { Dict } from '../i18n/fr';
 const SHIPPED_PER_FILE_BYTES = 2 * 1024 * 1024;
 
 /**
- * Toutes les pièces d'un même envoi, sous `post_max_size` (8M). C'est le corps complet de
- * la requête que PHP lit ou refuse de lire : l'enveloppe multipart — noms de champs,
- * en-têtes, tout le texte déjà saisi — occupe le reste, d'où 7 Mio plutôt que 8.
+ * Toutes les pièces d'un même envoi tiennent sous `post_max_size` (8M sur le poste où l'écran a
+ * été écrit). C'est le corps complet de la requête que PHP lit ou refuse de lire : l'enveloppe
+ * multipart — noms de champs, en-têtes, tout le texte déjà saisi — occupe le reste, d'où 7 Mio
+ * plutôt que 8. Le recensement voyageant en une seule requête, ce chiffre est celui qui refuse
+ * cinq scans de 1,5 Mio parfaitement conformes pris isolément. Ce n'est qu'un repli : `applyUploadCeilings`
+ * le remplace par celui du serveur dès que celui-ci le signe.
  */
 const SHIPPED_TOTAL_BYTES = 7 * 1024 * 1024;
 
@@ -34,29 +38,40 @@ const SHIPPED_MAX_FILES = 20;
 /**
  * Plafonds en vigueur, tels que les lit l'écran.
  *
- * Volontairement bornés au plus sévère des deux, serveur compris : `client_max_body_size` de
- * nginx ou `LimitRequestBody` d'Apache coupent la requête *avant* PHP, qui n'en sait rien. Un
- * `upload_max_filesize` de 16 Mio publié par l'API ne vaut donc pas une promesse de 16 Mio —
- * seule une baisse de ces constantes à la livraison engage l'écran plus loin.
+ * Un serveur qui ne signe pas ses chiffres est borné au plus sévère des deux : `client_max_body_size`
+ * de nginx ou `LimitRequestBody` d'Apache coupent la requête *avant* PHP, qui n'en sait rien, et un
+ * `upload_max_filesize` de 2 Go publié par un `php.ini` mal lu ne vaut donc pas une promesse de 2 Go.
+ * Un serveur signé (`guaranteed`) a déjà fait ce tri lui-même — il publie le plus sévère de son
+ * `php.ini` et du plafond que l'exploitant a posé pour *ce* serveur-là — et sa valeur devient la
+ * promesse, seule façon de laisser partir un recensement de cinq scans.
  */
 export let MAX_UPLOAD_BYTES = SHIPPED_PER_FILE_BYTES;
 export let MAX_TOTAL_UPLOAD_BYTES = SHIPPED_TOTAL_BYTES;
 export let MAX_UPLOAD_FILES = SHIPPED_MAX_FILES;
 
 /**
- * Les chiffres du serveur, appliqués aux promesses de l'écran. `null` (PHP illimité, API
- * muette, ancienne version) laisse la valeur livrée reprendre la main.
+ * Les chiffres du serveur, appliqués aux promesses de l'écran. `null` (PHP illimité, API muette,
+ * ancienne version) laisse la valeur livrée reprendre la main ; zéro est une valeur comme une
+ * autre — c'est le `file_uploads = Off` que traduit `uploadsBlocked()`.
  */
 export function applyUploadCeilings(uploads?: UploadCeilings | null): void {
     if (!uploads) return;
 
-    MAX_UPLOAD_BYTES = declared(uploads.per_file_bytes, SHIPPED_PER_FILE_BYTES);
-    MAX_TOTAL_UPLOAD_BYTES = declared(uploads.total_bytes, SHIPPED_TOTAL_BYTES);
-    MAX_UPLOAD_FILES = declared(uploads.max_files, SHIPPED_MAX_FILES);
+    const borner = uploads.guaranteed ? retenue : auPlusSevere;
+
+    MAX_UPLOAD_BYTES = borner(uploads.per_file_bytes, SHIPPED_PER_FILE_BYTES);
+    MAX_TOTAL_UPLOAD_BYTES = borner(uploads.total_bytes, SHIPPED_TOTAL_BYTES);
+    MAX_UPLOAD_FILES = borner(uploads.max_files, SHIPPED_MAX_FILES);
 }
 
-function declared(value: number | null | undefined, shipped: number): number {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(value, shipped) : shipped;
+/** Un serveur signé : son chiffre tient, seul son silence reprend la valeur livrée. */
+function retenue(value: number | null | undefined, shipped: number): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : shipped;
+}
+
+/** Un serveur non signé : il peut abaisser la promesse, jamais l'augmenter. */
+function auPlusSevere(value: number | null | undefined, shipped: number): number {
+    return Math.min(retenue(value, shipped), shipped);
 }
 
 export const DOCUMENT_EXTENSIONS = ['pdf', 'jpg', 'jpeg', 'png'];
